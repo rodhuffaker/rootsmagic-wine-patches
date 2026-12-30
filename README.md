@@ -76,6 +76,28 @@ compatibility behavior; they are not upstream-ready as a single patch.
 | DXGI (`dxgi`) | Known-good FireMonkey frame/presentation behavior; experimental GDI overlay remains off |
 | WinHTTP (`winhttp`) | Gzip decoding and connection reuse after chunked compressed responses |
 
+### Optional RM12 minimize-button fix for Wine 11.0
+
+`patches/optional/winex11-rm12-minimize-button.patch` contains the separate
+`winex11.drv` change used by the private Wine 11.0 runtime for RootsMagic 12.
+It addresses the missing minimize button under Cinnamon/Mutter, where
+RootsMagic's FireMonkey window ownership and taskbar hints caused the window
+manager to omit the minimize action. This patch is separate from the five DLL
+patches above and is not applied by `build.sh`.
+
+Apply it only to a clean Wine 11.0 source tree, then build that Wine runtime
+separately:
+
+```sh
+patch --dry-run -p1 < /path/to/rootsmagic-wine-patches/patches/optional/winex11-rm12-minimize-button.patch
+patch -p1 < /path/to/rootsmagic-wine-patches/patches/optional/winex11-rm12-minimize-button.patch
+```
+
+Keep the resulting runtime dedicated to RootsMagic 12. The patch makes
+`ITaskbarList::DeleteTab` a no-op in that Wine build, which can affect other
+applications run with the same runtime. It has not been rebased or verified
+against later Wine versions.
+
 RM12's **Browse** fix is separate: an x64 Wine version-6 `comctl32.dll` from the
 installed prefix was used in an RM12-only private runtime. It is **not** built
 by these patches or supplied here. Copying it beside RootsMagic and setting a

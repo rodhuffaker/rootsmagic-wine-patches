@@ -1,0 +1,76 @@
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 7ff9b88..2745842 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -1071,6 +1071,19 @@ static void window_set_net_wm_window_type( struct x11drv_win_data *data, enum x1
+                      32, PropModeReplace, (unsigned char *)&new_type, 1 );
+ }
+ 
++/* Whether a Win32 owner is a real top-level UI window rather than a
++ * framework's permanently-hidden message-only helper window. An owner
++ * that's never shown shouldn't drive taskbar-visibility or transient-for
++ * decisions -- see the optional RootsMagic 12 compatibility patch. */
++static BOOL owner_is_real_window( HWND owner )
++{
++    UINT owner_style;
++
++    if (!owner) return FALSE;
++    owner_style = NtUserGetWindowLongW( owner, GWL_STYLE );
++    return (owner_style & WS_VISIBLE) && (owner_style & WS_CAPTION) == WS_CAPTION;
++}
++
+ static void window_set_wm_hints( struct x11drv_win_data *data, XWMHints *new_hints )
+ {
+     const XWMHints *old_hints = &data->pending_state.wm_hints;
+@@ -1110,11 +1123,12 @@ static void set_style_hints( struct x11drv_win_data *data, DWORD style, DWORD ex
+     Window owner_win = 0;
+     XWMHints *wm_hints;
+ 
+-    if (owner)
++    if (owner && owner_is_real_window( owner ))
+     {
+         owner = NtUserGetAncestor( owner, GA_ROOT );
+         owner_win = X11DRV_get_whole_window( owner );
+     }
++    else owner = 0;
+ 
+     if (owner_win)
+     {
+@@ -1505,7 +1519,7 @@ static void update_net_wm_states( struct x11drv_win_data *data )
+         if (data->skip_taskbar || (ex_style & WS_EX_NOACTIVATE)
+             || (ex_style & WS_EX_TOOLWINDOW && !(ex_style & WS_EX_APPWINDOW)))
+             new_state |= (1 << NET_WM_STATE_SKIP_TASKBAR) | (1 << NET_WM_STATE_SKIP_PAGER) | (1 << KDE_NET_WM_STATE_SKIP_SWITCHER);
+-        else if (!(ex_style & WS_EX_APPWINDOW) && NtUserGetWindowRelative( data->hwnd, GW_OWNER ))
++        else if (!(ex_style & WS_EX_APPWINDOW) && owner_is_real_window( NtUserGetWindowRelative( data->hwnd, GW_OWNER ) ))
+             new_state |= (1 << NET_WM_STATE_SKIP_TASKBAR);
+     }
+ 
+@@ -3507,18 +3521,16 @@ static void taskbar_add_tab( HWND hwnd )
+ /* Delete a window from taskbar */
+ static void taskbar_delete_tab( HWND hwnd )
+ {
+-    struct x11drv_win_data *data;
+-
+-    TRACE("hwnd %p\n", hwnd);
+-
+-    data = get_win_data( hwnd );
+-    if (!data)
+-        return;
+-
+-    data->skip_taskbar = TRUE;
+-    data->add_taskbar = FALSE;
+-    update_net_wm_states( data );
+-    release_win_data( data );
++    /* RootsMagic 12 (FireMonkey) calls ITaskbarList::DeleteTab on its own
++     * main window, not a subsidiary one -- Mutter reads _NET_WM_STATE
++     * (including skip_taskbar, which also permanently disables the
++     * minimize function) exactly once at initial window management and
++     * ignores every later change by design, so once this lands, minimize
++     * is gone for the window's whole life, win or lose depending on an
++     * unwinnable race. This dedicated RootsMagic-only runtime has no
++     * other app that needs DeleteTab, so it's a safe no-op here.
++     */
++    TRACE("hwnd %p (no-op for RootsMagic 12 compatibility)\n", hwnd);
+ }
+ 
+ /**********************************************************************
