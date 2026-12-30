@@ -1,6 +1,6 @@
 --- a/dlls/dxgi/swapchain.c
 +++ b/dlls/dxgi/swapchain.c
-@@ -23,9 +23,226 @@
+@@ -23,9 +23,231 @@
  #define VKD3D_NO_WIN32_TYPES
  #include "wine/vulkan.h"
  #include <vkd3d.h>
@@ -16,12 +16,12 @@
 +static struct wined3d_device *fmx_staging_device;
 +static unsigned int fmx_staging_width, fmx_staging_height;
 +static enum wined3d_format_id fmx_staging_format;
-+static ULONGLONG fmx_present_request_tick;
 +struct fmx_window
 +{
 +    WNDPROC original_proc;
 +    BYTE *frame;
 +    SIZE_T frame_size;
++    ULONGLONG last_present_tick;
 +    unsigned int width, height, callbacks;
 +    BOOL painting, destroyed, present_pending;
 +};
@@ -130,13 +130,18 @@
 +    ++state->callbacks;
 +    result = CallWindowProcW(state->original_proc, hwnd, message, wparam, lparam);
 +
-+    if (message == WM_PAINT && !state->destroyed && !state->painting && state->frame
-+            && fmx_gdi_present_enabled() && fmx_gdi_repaint_enabled())
++    /* Keep the last complete frame visible while the guest catches up with
++     * a resize or maximize. fmx_gdi_present stretches it to the current
++     * client size, just as the Linux display backend does on resize. */
++    if ((message == WM_PAINT || message == WM_SIZE) && !state->destroyed
++            && !state->painting && state->frame && fmx_gdi_present_enabled()
++            && (message != WM_PAINT || fmx_gdi_repaint_enabled()))
 +    {
 +        state->painting = TRUE;
 +        fmx_gdi_present(hwnd, state->width, state->height, state->frame);
 +        state->painting = FALSE;
-+        TRACE("FMX_GDI_REPAINT hwnd %p size %ux%u.\n", hwnd, state->width, state->height);
++        TRACE("FMX_GDI_REPAINT hwnd %p message %#x size %ux%u.\n",
++                hwnd, message, state->width, state->height);
 +    }
 +    if (message == WM_TIMER && wparam == FMX_GDI_PRESENT_TIMER)
 +    {
@@ -227,7 +232,7 @@
  
  static DXGI_SWAP_EFFECT dxgi_swap_effect_from_wined3d(enum wined3d_swap_effect swap_effect)
  {
-@@ -129,7 +346,7 @@
+@@ -129,7 +351,7 @@
      IDXGIAdapter *adapter;
      IDXGIOutput *output;
      HMONITOR monitor;
@@ -236,7 +241,7 @@
  
      if (!(monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST)))
      {
-@@ -353,10 +570,151 @@
+@@ -353,10 +575,146 @@
  static HRESULT STDMETHODCALLTYPE DECLSPEC_HOTPATCH d3d11_swapchain_Present(IDXGISwapChain4 *iface, UINT sync_interval, UINT flags)
  {
      struct d3d11_swapchain *swapchain = d3d11_swapchain_from_IDXGISwapChain4(iface);
@@ -355,17 +360,11 @@
 +    if (staging_mapped && fmx_gdi_present_enabled())
 +    {
 +        hwnd = d3d11_swapchain_get_hwnd(swapchain);
-+        /* A click can briefly leave the staging texture completely black.
-+         * Do not let that transient frame replace the last frame that was
-+         * actually rendered; the resize path will provide a fresh good frame. */
-+        if (nonzero > samples / 100)
-+        {
-+            if ((window_state = fmx_gdi_install_wndproc(hwnd)))
-+                fmx_gdi_store_frame(window_state, &desc, &map_desc);
-+        }
-+        else if (nonzero <= samples / 100)
-+            TRACE("FMX_GDI_RETAIN_BLACK size %ux%u samples %u nonzero %u.\n",
-+                    desc.width, desc.height, samples, nonzero);
++        /* Keep the frame the application actually submitted, including
++         * intentionally dark or black frames. Pixel brightness alone cannot
++         * distinguish a valid black screen from a transient one. */
++        if ((window_state = fmx_gdi_install_wndproc(hwnd)))
++            fmx_gdi_store_frame(window_state, &desc, &map_desc);
 +    }
 +
 +    hr = d3d11_swapchain_present(swapchain, sync_interval, flags);
@@ -375,9 +374,10 @@
 +            && window_state->frame)
 +    {
 +        ULONGLONG tick = GetTickCount64();
-+        BOOL in_burst = tick - fmx_present_request_tick < FMX_GDI_PRESENT_BURST_WINDOW_MS;
++        BOOL in_burst = window_state->last_present_tick
++                && tick - window_state->last_present_tick < FMX_GDI_PRESENT_BURST_WINDOW_MS;
 +
-+        fmx_present_request_tick = tick;
++        window_state->last_present_tick = tick;
 +        window_state->present_pending = TRUE;
 +        SetTimer(hwnd, FMX_GDI_PRESENT_TIMER,
 +                in_burst ? FMX_GDI_PRESENT_DEBOUNCE_BURST_MS : FMX_GDI_PRESENT_DEBOUNCE_IDLE_MS, NULL);
